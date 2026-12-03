@@ -118,10 +118,19 @@ if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
   exit 1
 fi
 
+# 陈旧 pidfile 清理：pidfile 存在但进程已死（崩溃/被杀/断电残留）就移除，
+# 否则"疑似在跑"的状态会一直留着，排障时误导判断。
+if [ -f "$PIDFILE" ]; then
+  rm -f "$PIDFILE"
+fi
+
 echo "开始 ${ACTION} (语言 ${LANG_CODE})：补丁将在约 ${GRACE}s 后退出 Claude Desktop，本会话随之中断；完成后 app 自动重开。"
 echo "日志: $LOG"
+# caffeinate -i 防止 macOS 把这个"空闲"后台任务按 App Nap 回收：
+# launchd 环境下派生的 shell 在 20s grace sleep 里曾被系统整只杀死（12-03 事故），
+# -i 声明 CPU 空闲也不休眠，保证 python 补丁阶段稳定跑完 8-10 分钟。
 launchctl asuser "$(id -u)" /bin/bash -c "
-  nohup /bin/bash -c '
+  nohup caffeinate -i /bin/bash -c '
     cd \"$REPO_DIR\" || exit 1
     echo \$\$ > \"$PIDFILE\"
     { echo \"==== $ACTION $LANG_CODE \$(date)\"; sleep $GRACE
