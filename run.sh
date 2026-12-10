@@ -126,21 +126,34 @@ fi
 
 echo "开始 ${ACTION} (语言 ${LANG_CODE})：补丁将在约 ${GRACE}s 后退出 Claude Desktop，本会话随之中断；完成后 app 自动重开。"
 echo "日志: $LOG"
-# caffeinate -i 防止 macOS 把这个"空闲"后台任务按 App Nap 回收：
-# launchd 环境下派生的 shell 在 20s grace sleep 里曾被系统整只杀死（12-03 事故），
-# -i 声明 CPU 空闲也不休眠，保证 python 补丁阶段稳定跑完 8-10 分钟。
-launchctl asuser "$(id -u)" /bin/bash -c "
-  nohup caffeinate -i /bin/bash -c '
-    cd \"$REPO_DIR\" || exit 1
-    echo \$\$ > \"$PIDFILE\"
-    { echo \"==== $ACTION $LANG_CODE \$(date)\"; sleep $GRACE
-      \"$PYTHON\" scripts/patch_claude_zh_cn.py --user-home \"$HOME\" ${PYARGS[*]} 2>&1
-      echo \"exit=\$? \$(date)\"; rm -f \"$PIDFILE\"; } >> \"$LOG\" 2>&1
-  ' >/dev/null 2>&1 & disown
-"
+# 12-10 事故修复：补丁不能作为调用者的后台子进程存在。当调用者是 launchd 任务
+# （autopatch.sh）时，任务进程退出后 launchd 会清理它的整个进程组，nohup+disown
+# 连同 caffeinate 都保不住派生的孙子进程——当天 8 轮自动重打全部死在 grace sleep。
+# 改为 launchctl submit：补丁成为 launchd 直接管理的独立任务，与调用者生命周期
+# 彻底解耦；caffeinate -i 保留，防 App Nap。提交失败时回退旧机制（交互式会话场景）。
+JOB_LABEL="com.haosq.claude-zh-patch"
+JOB_SCRIPT="$REPO_DIR/.patch-job.sh"
+launchctl remove "$JOB_LABEL" >/dev/null 2>&1 || true
+cat > "$JOB_SCRIPT" <<EOF
+#!/bin/bash
+cd "$REPO_DIR" || exit 1
+echo \$\$ > "$PIDFILE"
+{ echo "==== $ACTION $LANG_CODE \$(date)"; sleep $GRACE
+  "$PYTHON" scripts/patch_claude_zh_cn.py --user-home "$HOME" ${PYARGS[*]} 2>&1
+  echo "exit=\$? \$(date)"; rm -f "$PIDFILE"
+} >> "$LOG" 2>&1
+launchctl remove "$JOB_LABEL" >/dev/null 2>&1 || true
+EOF
+chmod +x "$JOB_SCRIPT"
+if launchctl asuser "$(id -u)" launchctl submit -l "$JOB_LABEL" -- /usr/bin/caffeinate -i "$JOB_SCRIPT" 2>&1; then
+  :
+else
+  echo "launchctl submit 不可用，回退 nohup 方式（仅交互式会话场景可靠）" >&2
+  launchctl asuser "$(id -u)" /bin/bash -c "nohup /usr/bin/caffeinate -i '$JOB_SCRIPT' >/dev/null 2>&1 & disown"
+fi
 sleep 1.5
 if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
-  echo "已启动 (pid $(cat "$PIDFILE")，已脱离 app 进程树)。下一步：立刻向用户告别并结束回合，勿再执行其他操作。"
+  echo "已启动 (pid $(cat "$PIDFILE")，launchd 独立任务)。下一步：立刻向用户告别并结束回合，勿再执行其他操作。"
 else
   echo "启动失败，请检查 $LOG"
 fi
