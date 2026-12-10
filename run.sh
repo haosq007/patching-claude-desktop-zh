@@ -124,6 +124,18 @@ if [ -f "$PIDFILE" ]; then
   rm -f "$PIDFILE"
 fi
 
+# 12-10 事故第 1 层防护：app 正在运行时绝不替换 bundle。
+# 补丁会把 /Applications/Claude.app 整个替换重签，若此刻 app 还在运行/正在启动，
+# 用户侧拿到的是签名不完整的 bundle，内核 SIGKILL (Code Signature Invalid)，只能重装。
+case "$ACTION" in
+  install|restore)
+    if pgrep -xq Claude 2>/dev/null; then
+      echo "❌ Claude Desktop 正在运行，此刻替换 bundle 会造成签名损坏（12-10 事故根因）。" >&2
+      echo "   请先完全退出 Claude（⌘Q），等它进程消失后再重试；自动重打会在下一轮再试。" >&2
+      exit 3
+    fi ;;
+esac
+
 echo "开始 ${ACTION} (语言 ${LANG_CODE})：补丁将在约 ${GRACE}s 后退出 Claude Desktop，本会话随之中断；完成后 app 自动重开。"
 echo "日志: $LOG"
 # 12-10 事故修复：补丁不能作为调用者的后台子进程存在。当调用者是 launchd 任务
@@ -134,11 +146,20 @@ echo "日志: $LOG"
 JOB_LABEL="com.haosq.claude-zh-patch"
 JOB_SCRIPT="$REPO_DIR/.patch-job.sh"
 launchctl remove "$JOB_LABEL" >/dev/null 2>&1 || true
+# 12-10 事故第 2 层防护：任务内把"盲等 GRACE 秒"换成"等 app 进程消失"。
+# 用户可能比预期晚退出 app；替换动作只允许在 Claude 进程真正消失后才发生。
+# 最多等 120s，超时即放弃本轮（autopatch 30 分钟后自然重试），绝不带运行中的 app 动手。
 cat > "$JOB_SCRIPT" <<EOF
 #!/bin/bash
 cd "$REPO_DIR" || exit 1
 echo \$\$ > "$PIDFILE"
-{ echo "==== $ACTION $LANG_CODE \$(date)"; sleep $GRACE
+{ echo "==== $ACTION $LANG_CODE \$(date)";
+  waited=0
+  while pgrep -xq Claude 2>/dev/null; do
+    [ \$waited -ge 120 ] && { echo "app 120s 内未退出，本轮放弃（不替换运行中的 bundle） \$(date)"; rm -f "$PIDFILE"; exit 0; }
+    sleep 2; waited=\$((waited+2))
+  done
+  echo "app 已退出（等待 \${waited}s），开始替换"
   "$PYTHON" scripts/patch_claude_zh_cn.py --user-home "$HOME" ${PYARGS[*]} 2>&1
   echo "exit=\$? \$(date)"; rm -f "$PIDFILE"
 } >> "$LOG" 2>&1
