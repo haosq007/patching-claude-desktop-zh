@@ -72,7 +72,9 @@ bash ~/.claude/skills/patching-claude-desktop-zh/run.sh <action> [lang]
 ## 执行 install/restore 的标准流程
 
 1. `run.sh status` 确认场景（见核心事实 4）。
-2. 向用户预告：约 8-10 分钟后 Claude 自动退出并以目标语言重开，本会话会中断、历史不丢。
+2. 向用户预告：约 20 秒后 Claude 自动退出、数分钟后以目标语言重开，本会话会中断、历史不丢。
+   （补丁任务先等 20s 留给你发告别消息，然后主动 quit app、等进程消失后才替换 bundle；
+   若 app 在 120s 内没退出，本轮放弃不替换，自动重打的下一轮会再试。）
 3. `run.sh install` （或 `restore`），确认输出"已启动 (pid …)"。
 4. **立即发告别消息，结束回合。** 重开后新会话用 `run.sh status` + 查看 install.log 验证。
 

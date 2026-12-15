@@ -129,14 +129,16 @@ fi
 # 用户侧拿到的是签名不完整的 bundle，内核 SIGKILL (Code Signature Invalid)，只能重装。
 case "$ACTION" in
   install|restore)
-    if pgrep -xq Claude 2>/dev/null; then
+    # 用 ps 而非 pgrep：会话内（Claude 自身子进程树）pgrep 看不见主进程（12-15 实证），
+    # 会导致预检漏报放行；ps -axo ucomm= 在任何调用上下文都可靠。
+    if ps -axo ucomm= 2>/dev/null | awk '{print $1}' | grep -qx Claude; then
       echo "❌ Claude Desktop 正在运行，此刻替换 bundle 会造成签名损坏（12-10 事故根因）。" >&2
       echo "   请先完全退出 Claude（⌘Q），等它进程消失后再重试；自动重打会在下一轮再试。" >&2
       exit 3
     fi ;;
 esac
 
-echo "开始 ${ACTION} (语言 ${LANG_CODE})：补丁将在约 ${GRACE}s 后退出 Claude Desktop，本会话随之中断；完成后 app 自动重开。"
+echo "开始 ${ACTION} (语言 ${LANG_CODE})：补丁将在约 ${GRACE}s 后请求退出 Claude Desktop，本会话随之中断；完成后 app 自动重开。"
 echo "日志: $LOG"
 # 12-10 事故修复：补丁不能作为调用者的后台子进程存在。当调用者是 launchd 任务
 # （autopatch.sh）时，任务进程退出后 launchd 会清理它的整个进程组，nohup+disown
@@ -146,22 +148,30 @@ echo "日志: $LOG"
 JOB_LABEL="com.haosq.claude-zh-patch"
 JOB_SCRIPT="$REPO_DIR/.patch-job.sh"
 launchctl remove "$JOB_LABEL" >/dev/null 2>&1 || true
-# 12-10 事故第 2 层防护：任务内把"盲等 GRACE 秒"换成"等 app 进程消失"。
-# 用户可能比预期晚退出 app；替换动作只允许在 Claude 进程真正消失后才发生。
-# 最多等 120s，超时即放弃本轮（autopatch 30 分钟后自然重试），绝不带运行中的 app 动手。
+# 12-10 事故第 2 层防护：替换动作只允许在 Claude 进程真正消失后才发生。
+# 12-15 修复：2eb6023 曾把主动退出信号一起删掉（任务只被动等 app 自己退出，
+# 用户正在用 app 时必然 120s 超时放弃）。现恢复主动退出：先等 GRACE 秒
+# （留给 agent 发告别消息），再 osascript quit，然后等进程消失——
+# "绝不替换运行中的 bundle"的实质保持不变。
+QUIT_WAIT="${CLAUDE_ZH_QUIT_WAIT:-120}"   # 秒：发出 quit 后等待 app 消失的上限
 cat > "$JOB_SCRIPT" <<EOF
 #!/bin/bash
 cd "$REPO_DIR" || exit 1
 echo \$\$ > "$PIDFILE"
-{ echo "==== $ACTION $LANG_CODE \$(date)";
+{ echo "==== $ACTION $LANG_CODE \$(date)"
+  sleep $GRACE
+  osascript -e 'tell application "Claude" to quit' >/dev/null 2>&1 || true
   waited=0
-  while pgrep -xq Claude 2>/dev/null; do
-    [ \$waited -ge 120 ] && { echo "app 120s 内未退出，本轮放弃（不替换运行中的 bundle） \$(date)"; rm -f "$PIDFILE"; exit 0; }
+  while ps -axo ucomm= 2>/dev/null | awk '{print \$1}' | grep -qx Claude; do
+    [ \$waited -ge $QUIT_WAIT ] && { echo "quit 发出后 ${QUIT_WAIT}s 内 app 未退出，本轮放弃（不替换运行中的 bundle） \$(date)"; rm -f "$PIDFILE"; GAVE_UP=1; break; }
     sleep 2; waited=\$((waited+2))
   done
-  echo "app 已退出（等待 \${waited}s），开始替换"
-  "$PYTHON" scripts/patch_claude_zh_cn.py --user-home "$HOME" ${PYARGS[*]} 2>&1
-  echo "exit=\$? \$(date)"; rm -f "$PIDFILE"
+  if [ "\${GAVE_UP:-0}" != "1" ]; then
+    echo "app 已退出（等待 \${waited}s），开始替换"
+    "$PYTHON" scripts/patch_claude_zh_cn.py --user-home "$HOME" ${PYARGS[*]} 2>&1
+    echo "exit=\$? \$(date)"
+  fi
+  rm -f "$PIDFILE"
 } >> "$LOG" 2>&1
 launchctl remove "$JOB_LABEL" >/dev/null 2>&1 || true
 EOF
