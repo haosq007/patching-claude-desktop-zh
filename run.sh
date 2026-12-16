@@ -125,16 +125,16 @@ if [ -f "$PIDFILE" ]; then
 fi
 
 # 12-10 事故第 1 层防护：app 正在运行时绝不替换 bundle。
-# 补丁会把 /Applications/Claude.app 整个替换重签，若此刻 app 还在运行/正在启动，
-# 用户侧拿到的是签名不完整的 bundle，内核 SIGKILL (Code Signature Invalid)，只能重装。
+# 12-16 调整：该不变量由第 2 层（任务内主动 quit + 等进程消失后才执行替换）真正保证；
+# 此处不再拒绝启动，否则"会话内发起 → 20s 后自动退出重打"永远走不通，
+# 任务里的主动退出沦为死代码（12-16 实测 exit 3 即此）。app 拒不退出时
+# 任务在 QUIT_WAIT 后放弃，绝不替换。
 case "$ACTION" in
   install|restore)
     # 用 ps 而非 pgrep：会话内（Claude 自身子进程树）pgrep 看不见主进程（12-15 实证），
     # 会导致预检漏报放行；ps -axo ucomm= 在任何调用上下文都可靠。
     if ps -axo ucomm= 2>/dev/null | awk '{print $1}' | grep -qx Claude; then
-      echo "❌ Claude Desktop 正在运行，此刻替换 bundle 会造成签名损坏（12-10 事故根因）。" >&2
-      echo "   请先完全退出 Claude（⌘Q），等它进程消失后再重试；自动重打会在下一轮再试。" >&2
-      exit 3
+      echo "Claude Desktop 正在运行：任务将在约 ${GRACE}s 后请求退出它，进程消失后才会替换 bundle。"
     fi ;;
 esac
 
