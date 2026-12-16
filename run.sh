@@ -84,8 +84,15 @@ update_repo() {
 status() {
   echo "=== Claude.app ==="
   /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' /Applications/Claude.app/Contents/Info.plist 2>/dev/null || echo "未安装"
-  codesign -dv /Applications/Claude.app 2>&1 | grep -qE 'Signature=adhoc|TeamIdentifier=not set' \
-    && echo "已汉化（ad-hoc 签名）" || echo "官方版（未汉化或被更新覆盖）"
+  # 签名判定不能走 codesign|grep -q 管道：pipefail 下 grep 命中提前退出，
+  # codesign 剩余输出触发 SIGPIPE（退出码 141）→ 恒判"官方版"（12-16 实测，
+  # 对已汉化 app 必现）。照 autopatch.sh 的写法：先取变量再 case 匹配。
+  local sig
+  sig="$(codesign -dv /Applications/Claude.app 2>&1)" || { echo "官方版（codesign 读取失败，可能正在被替换）"; return; }
+  case "$sig" in
+    *Signature=adhoc*|*"TeamIdentifier=not set"*) echo "已汉化（ad-hoc 签名）" ;;
+    *) echo "官方版（未汉化或被更新覆盖）" ;;
+  esac
   echo "=== 备份 ==="
   ls -d /Applications/Claude.backup-before-zh-* 2>/dev/null || echo "(无备份)"
   echo "=== locale ==="
