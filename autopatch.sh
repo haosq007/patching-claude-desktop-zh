@@ -19,6 +19,12 @@ STATE="$STATE_DIR/last-attempt"
 LOG="$STATE_DIR/autopatch.log"
 BACKOFF_SECONDS="${CLAUDE_ZH_AUTOPATCH_BACKOFF:-3600}"   # 一轮失败后一小时再试
 
+# 上游修复已打 tag 但尚未合入 main 时，在此固定补丁仓库 ref（12-23：
+# 1.4.35 适配 app 19.56994+ 的 i18n 结构变化，main 还在 1.4.34）。
+# 上游合并后把值清空即可恢复跟随 main。
+CLAUDE_ZH_PIN_REF="1.4.35"
+[ -n "$CLAUDE_ZH_PIN_REF" ] && export CLAUDE_ZH_REF="$CLAUDE_ZH_PIN_REF"
+
 mkdir -p "$STATE_DIR"
 log() { printf '%s %s\n' "$(date '+%F %T')" "$*" >> "$LOG"; }
 readver() { /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' /Applications/Claude.app/Contents/Info.plist 2>/dev/null || echo '?'; }

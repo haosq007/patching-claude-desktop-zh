@@ -66,7 +66,10 @@ ensure_repo() {
 
 update_repo() {
   local br
-  br="$(cd "$REPO_DIR" && git rev-parse --abbrev-ref HEAD)"
+  # CLAUDE_ZH_REF：固定拉取指定 ref（tag/分支名），默认跟随当前分支（main）。
+  # 用途：上游修复已打 tag 但尚未合入 main 时先行使用（如 1.4.35 适配 app
+  # 19.56994+ 的 i18n 结构变化）；上游合并后清掉该变量即回归跟随 main。
+  br="${CLAUDE_ZH_REF:-$(cd "$REPO_DIR" && git rev-parse --abbrev-ref HEAD)}"
   # 保护用户自己改过的词表/脚本：已跟踪文件有本地改动就拒绝硬重置
   if [ -n "$(cd "$REPO_DIR" && git status --porcelain --untracked-files=no)" ]; then
     echo "补丁仓库有未提交的本地修改，拒绝更新以免丢失。请先自行处理（git stash / commit），或设 CLAUDE_ZH_FORCE_UPDATE=1 强制覆盖。" >&2
